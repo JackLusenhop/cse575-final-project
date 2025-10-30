@@ -13,6 +13,10 @@ from typing import Union, List
 import warnings
 warnings.filterwarnings('ignore')
 
+# SSL FIX for macOS - uncomment if you get certificate errors
+# import ssl
+# ssl._create_default_https_context = ssl._create_unverified_context
+
 
 class VisualFeatureExtractor(nn.Module):
     """
@@ -24,12 +28,14 @@ class VisualFeatureExtractor(nn.Module):
                  model_name='regnet_y_400mf',
                  feature_dim=512,
                  freeze_backbone=True,
+                 use_pretrained=True,
                  device='cuda' if torch.cuda.is_available() else 'cpu'):
         """
         Args:
             model_name: Name of the pretrained model ('regnet_y_400mf', 'resnet50', etc.)
             feature_dim: Dimension of output feature vector
             freeze_backbone: Whether to freeze pretrained weights
+            use_pretrained: Whether to load pretrained weights (set False for testing)
             device: Device to run model on
         """
         super(VisualFeatureExtractor, self).__init__()
@@ -37,9 +43,10 @@ class VisualFeatureExtractor(nn.Module):
         self.device = device
         self.feature_dim = feature_dim
         self.model_name = model_name
+        self.use_pretrained = use_pretrained
         
         # Load pretrained model
-        self.backbone = self._load_backbone(model_name)
+        self.backbone = self._load_backbone(model_name, use_pretrained)
         
         # Freeze backbone if specified
         if freeze_backbone:
@@ -71,48 +78,48 @@ class VisualFeatureExtractor(nn.Module):
         
         self.to(device)
     
-    def _load_backbone(self, model_name):
+    def _load_backbone(self, model_name, use_pretrained=True):
         """Load pretrained backbone model"""
         try:
             if 'regnet' in model_name.lower():
                 # Try to load RegNet
                 if model_name == 'regnet_y_400mf':
-                    backbone = models.regnet_y_400mf(pretrained=True)
+                    backbone = models.regnet_y_400mf(pretrained=use_pretrained)
                 elif model_name == 'regnet_y_800mf':
-                    backbone = models.regnet_y_800mf(pretrained=True)
+                    backbone = models.regnet_y_800mf(pretrained=use_pretrained)
                 else:
-                    backbone = models.regnet_y_400mf(pretrained=True)
+                    backbone = models.regnet_y_400mf(pretrained=use_pretrained)
                 
                 # Remove classifier
                 backbone = nn.Sequential(*list(backbone.children())[:-1])
                 
             elif 'resnet' in model_name.lower():
                 if model_name == 'resnet50':
-                    backbone = models.resnet50(pretrained=True)
+                    backbone = models.resnet50(pretrained=use_pretrained)
                 elif model_name == 'resnet101':
-                    backbone = models.resnet101(pretrained=True)
+                    backbone = models.resnet101(pretrained=use_pretrained)
                 else:
-                    backbone = models.resnet50(pretrained=True)
+                    backbone = models.resnet50(pretrained=use_pretrained)
                 
                 # Remove classifier
                 backbone = nn.Sequential(*list(backbone.children())[:-1])
             
             elif 'vgg' in model_name.lower():
-                backbone = models.vgg16(pretrained=True)
+                backbone = models.vgg16(pretrained=use_pretrained)
                 backbone = backbone.features
             
             else:
                 # Default to ResNet50
                 print(f"Model {model_name} not recognized, using ResNet50")
-                backbone = models.resnet50(pretrained=True)
+                backbone = models.resnet50(pretrained=use_pretrained)
                 backbone = nn.Sequential(*list(backbone.children())[:-1])
             
             return backbone
         
         except Exception as e:
             print(f"Error loading {model_name}: {e}")
-            print("Falling back to ResNet50")
-            backbone = models.resnet50(pretrained=True)
+            print("Falling back to ResNet50 without pretrained weights")
+            backbone = models.resnet50(pretrained=False)
             return nn.Sequential(*list(backbone.children())[:-1])
     
     def _get_backbone_output_dim(self):
@@ -219,6 +226,7 @@ class VisualSentimentModel(nn.Module):
                  feature_dim=512,
                  model_name='regnet_y_400mf',
                  freeze_backbone=True,
+                 use_pretrained=True,
                  device='cuda' if torch.cuda.is_available() else 'cpu'):
         """
         Args:
@@ -226,6 +234,7 @@ class VisualSentimentModel(nn.Module):
             feature_dim: Dimension of feature vector
             model_name: Pretrained model name
             freeze_backbone: Whether to freeze backbone
+            use_pretrained: Whether to use pretrained weights
             device: Device to run on
         """
         super(VisualSentimentModel, self).__init__()
@@ -238,6 +247,7 @@ class VisualSentimentModel(nn.Module):
             model_name=model_name,
             feature_dim=feature_dim,
             freeze_backbone=freeze_backbone,
+            use_pretrained=use_pretrained,
             device=device
         )
         
@@ -308,11 +318,13 @@ class VisualSentimentModel(nn.Module):
 def test_visual_model():
     """Test function for visual model"""
     print("Testing Visual Feature Extractor...")
+    print("Note: Using model WITHOUT pretrained weights for testing")
     
-    # Initialize model
+    # Initialize model WITHOUT pretrained weights (to avoid SSL errors)
     model = VisualFeatureExtractor(
         model_name='regnet_y_400mf',
-        feature_dim=512
+        feature_dim=512,
+        use_pretrained=False  # Set to False for testing without SSL issues
     )
     
     print(f"Model initialized on device: {model.device}")
@@ -327,7 +339,11 @@ def test_visual_model():
     
     # Test sentiment model
     print("\nTesting Visual Sentiment Model...")
-    sentiment_model = VisualSentimentModel(num_classes=3, feature_dim=512)
+    sentiment_model = VisualSentimentModel(
+        num_classes=3, 
+        feature_dim=512,
+        use_pretrained=False  # Set to False for testing
+    )
     
     logits = sentiment_model(dummy_input)
     predictions = sentiment_model.predict(dummy_input)
@@ -337,8 +353,10 @@ def test_visual_model():
     print(f"Predictions shape: {predictions.shape}")
     print(f"Probabilities shape: {probabilities.shape}")
     print(f"Sample predictions: {predictions}")
+    print(f"Sample probabilities:\n{probabilities}")
     
-    print("\nVisual model test completed successfully!")
+    print("\n✓ Visual model test completed successfully!")
+    print("\nNote: For actual training, set use_pretrained=True to load pretrained weights")
 
 
 if __name__ == "__main__":

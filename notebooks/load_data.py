@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Data Collection and Loading Module
+Data Collection and Loading Module - FIXED VERSION
 Handles downloading and loading MVSA-Single, MVSA-Multiple, and Twitter datasets
 """
 
@@ -8,11 +8,8 @@ import kagglehub
 import os
 import shutil
 import pandas as pd
-import json
 from PIL import Image
 from pathlib import Path
-import numpy as np
-from typing import Dict, List, Tuple
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -80,93 +77,150 @@ class DataLoader:
             'neg': 0
         }
     
-    def load_mvsa_single(self) -> pd.DataFrame:
+    def load_mvsa_single(self, max_samples=None) -> pd.DataFrame:
         """
         Load MVSA-Single dataset
+        Format: ID\ttext,image where text and image are sentiment labels
         Returns: DataFrame with columns [image_path, text, sentiment_label]
         """
         print("Loading MVSA-Single dataset...")
-        dataset_path = self.raw_path / 'mvsa-single'
+        dataset_path = self.raw_path / 'mvsa-single' / 'MVSA_Single'
         
         if not dataset_path.exists():
             raise FileNotFoundError(f"MVSA-Single not found at {dataset_path}")
         
         data_list = []
+        label_file = dataset_path / 'labelResultAll.txt'
         
-        # Look for data files (txt or csv)
-        for file in dataset_path.glob('*.txt'):
-            try:
-                # Read annotation file
-                with open(file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        parts = line.strip().split('\t')
-                        if len(parts) >= 3:
-                            img_id, text, sentiment = parts[0], parts[1], parts[2]
-                            img_path = dataset_path / 'data' / f"{img_id}.jpg"
-                            
-                            if img_path.exists():
-                                data_list.append({
-                                    'image_path': str(img_path),
-                                    'text': text,
-                                    'sentiment': sentiment.lower(),
-                                    'sentiment_label': self.sentiment_map.get(sentiment.lower(), 1),
-                                    'dataset': 'mvsa-single'
-                                })
-            except Exception as e:
-                print(f"  Error reading {file}: {e}")
+        if not label_file.exists():
+            raise FileNotFoundError(f"Label file not found: {label_file}")
         
-        # Alternative: look for images and match with labels
-        if not data_list:
-            data_list = self._load_from_structure(dataset_path, 'mvsa-single')
+        # Read labels
+        with open(label_file, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+            
+            for line in lines[1:]:  # Skip header
+                parts = line.strip().split('\t')
+                if len(parts) >= 2:
+                    img_id = parts[0].strip()
+                    labels = parts[1].strip()
+                    
+                    # Parse "text,image" format
+                    label_parts = labels.split(',')
+                    if len(label_parts) >= 2:
+                        text_sentiment = label_parts[0].strip()
+                        image_sentiment = label_parts[1].strip()
+                    else:
+                        text_sentiment = labels
+                        image_sentiment = labels
+                    
+                    # Get paths
+                    text_path = dataset_path / 'data' / f"{img_id}.txt"
+                    img_path = dataset_path / 'data' / f"{img_id}.jpg"
+                    
+                    # Read text content
+                    text_content = ""
+                    if text_path.exists():
+                        try:
+                            with open(text_path, 'r', encoding='utf-8', errors='ignore') as tf:
+                                text_content = tf.read().strip()
+                        except Exception as e:
+                            print(f"  Error reading text file {img_id}: {e}")
+                    
+                    # Check if image exists
+                    if img_path.exists() and text_content:
+                        data_list.append({
+                            'image_path': str(img_path),
+                            'text': text_content,
+                            'text_sentiment': text_sentiment.lower(),
+                            'image_sentiment': image_sentiment.lower(),
+                            'sentiment_label': self.sentiment_map.get(text_sentiment.lower(), 1),
+                            'dataset': 'mvsa-single'
+                        })
+                
+                # Limit samples if specified
+                if max_samples and len(data_list) >= max_samples:
+                    break
         
         df = pd.DataFrame(data_list)
         print(f"  Loaded {len(df)} samples from MVSA-Single")
         return df
     
-    def load_mvsa_multiple(self) -> pd.DataFrame:
+    def load_mvsa_multiple(self, max_samples=None) -> pd.DataFrame:
         """
         Load MVSA-Multiple dataset
+        Format: ID\ttext,image\ttext,image\ttext,image (3 annotators)
         Returns: DataFrame with columns [image_path, text, sentiment_label]
         """
         print("Loading MVSA-Multiple dataset...")
-        dataset_path = self.raw_path / 'mvsa-multiple'
+        dataset_path = self.raw_path / 'mvsa-multiple' / 'MVSA'
         
         if not dataset_path.exists():
             raise FileNotFoundError(f"MVSA-Multiple not found at {dataset_path}")
         
         data_list = []
+        label_file = dataset_path / 'labelResultAll.txt'
         
-        # Look for annotation files
-        for file in dataset_path.glob('*.txt'):
-            try:
-                with open(file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        parts = line.strip().split('\t')
-                        if len(parts) >= 3:
-                            img_id, text, sentiment = parts[0], parts[1], parts[2]
-                            img_path = dataset_path / 'data' / f"{img_id}.jpg"
-                            
-                            if img_path.exists():
-                                data_list.append({
-                                    'image_path': str(img_path),
-                                    'text': text,
-                                    'sentiment': sentiment.lower(),
-                                    'sentiment_label': self.sentiment_map.get(sentiment.lower(), 1),
-                                    'dataset': 'mvsa-multiple'
-                                })
-            except Exception as e:
-                print(f"  Error reading {file}: {e}")
+        if not label_file.exists():
+            raise FileNotFoundError(f"Label file not found: {label_file}")
         
-        if not data_list:
-            data_list = self._load_from_structure(dataset_path, 'mvsa-multiple')
+        # Read labels
+        with open(label_file, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+            
+            for line in lines[1:]:  # Skip header
+                parts = line.strip().split('\t')
+                if len(parts) >= 2:
+                    img_id = parts[0].strip()
+                    
+                    # Parse multiple annotations (use first annotator's text sentiment)
+                    first_annotation = parts[1].strip()
+                    label_parts = first_annotation.split(',')
+                    
+                    if len(label_parts) >= 2:
+                        text_sentiment = label_parts[0].strip()
+                        image_sentiment = label_parts[1].strip()
+                    else:
+                        text_sentiment = first_annotation
+                        image_sentiment = first_annotation
+                    
+                    # Get paths
+                    text_path = dataset_path / 'data' / f"{img_id}.txt"
+                    img_path = dataset_path / 'data' / f"{img_id}.jpg"
+                    
+                    # Read text content
+                    text_content = ""
+                    if text_path.exists():
+                        try:
+                            with open(text_path, 'r', encoding='utf-8', errors='ignore') as tf:
+                                text_content = tf.read().strip()
+                        except Exception as e:
+                            print(f"  Error reading text file {img_id}: {e}")
+                    
+                    # Check if image exists
+                    if img_path.exists() and text_content:
+                        data_list.append({
+                            'image_path': str(img_path),
+                            'text': text_content,
+                            'text_sentiment': text_sentiment.lower(),
+                            'image_sentiment': image_sentiment.lower(),
+                            'sentiment_label': self.sentiment_map.get(text_sentiment.lower(), 1),
+                            'dataset': 'mvsa-multiple'
+                        })
+                
+                # Limit samples if specified
+                if max_samples and len(data_list) >= max_samples:
+                    break
         
         df = pd.DataFrame(data_list)
         print(f"  Loaded {len(df)} samples from MVSA-Multiple")
         return df
     
-    def load_twitter_data(self) -> pd.DataFrame:
+    def load_twitter_data(self, max_samples=None) -> pd.DataFrame:
         """
-        Load Twitter dataset
+        Load Twitter dataset from LabeledText.xlsx
+        Columns: 'File Name', 'Caption', 'LABEL'
+        Images are organized in sentiment folders: Negative/, Neutral/, positive/
         Returns: DataFrame with columns [image_path, text, sentiment_label]
         """
         print("Loading Twitter dataset...")
@@ -177,59 +231,80 @@ class DataLoader:
         
         data_list = []
         
-        # Check for CSV file
-        csv_files = list(dataset_path.glob('*.csv'))
-        if csv_files:
-            for csv_file in csv_files:
-                try:
-                    df = pd.read_csv(csv_file)
-                    # Adapt column names based on actual structure
-                    if 'text' in df.columns and 'sentiment' in df.columns:
-                        for idx, row in df.iterrows():
-                            data_list.append({
-                                'image_path': None,  # Twitter text-only initially
-                                'text': row['text'],
-                                'sentiment': str(row['sentiment']).lower(),
-                                'sentiment_label': self.sentiment_map.get(str(row['sentiment']).lower(), 1),
-                                'dataset': 'twitter'
-                            })
-                except Exception as e:
-                    print(f"  Error reading {csv_file}: {e}")
+        # Read the Excel file with labels
+        excel_file = dataset_path / 'LabeledText.xlsx'
         
-        if not data_list:
-            data_list = self._load_from_structure(dataset_path, 'twitter')
+        if excel_file.exists():
+            try:
+                df = pd.read_excel(excel_file)
+                print(f"  Excel columns: {df.columns.tolist()}")
+                
+                # Iterate through rows using the correct column names
+                for idx, row in df.iterrows():
+                    # Get values from specific columns
+                    img_filename = str(row['File Name']) if 'File Name' in row else None
+                    text_content = str(row['Caption']) if 'Caption' in row else None
+                    sentiment = str(row['LABEL']) if 'LABEL' in row else None
+                    
+                    # Skip if any required field is missing or NaN
+                    if not img_filename or not text_content or not sentiment:
+                        continue
+                    if img_filename == 'nan' or text_content == 'nan' or sentiment == 'nan':
+                        continue
+                    
+                    # Convert filename: "1.txt" -> "1.jpg"
+                    img_id = img_filename.replace('.txt', '').replace('.jpg', '').replace('.png', '')
+                    img_file = f"{img_id}.jpg"
+                    
+                    # Map sentiment to folder name (note: folder names have different capitalization)
+                    sentiment_lower = sentiment.lower()
+                    sentiment_folders = {
+                        'negative': 'Negative',
+                        'neutral': 'Neutral',
+                        'positive': 'positive'  # Note: lowercase in actual folder
+                    }
+                    
+                    folder_name = sentiment_folders.get(sentiment_lower, 'Neutral')
+                    
+                    # Try to find the image in the sentiment-specific folder
+                    img_path = None
+                    possible_paths = [
+                        dataset_path / 'Images' / 'Images' / folder_name / img_file,
+                        # Fallback to other folders if not found
+                        dataset_path / 'Images' / 'Images' / 'Negative' / img_file,
+                        dataset_path / 'Images' / 'Images' / 'Neutral' / img_file,
+                        dataset_path / 'Images' / 'Images' / 'positive' / img_file,
+                    ]
+                    
+                    for path in possible_paths:
+                        if path.exists():
+                            img_path = str(path)
+                            break
+                    
+                    # Only add if we found the image
+                    if img_path:
+                        data_list.append({
+                            'image_path': img_path,
+                            'text': text_content,
+                            'sentiment': sentiment_lower,
+                            'sentiment_label': self.sentiment_map.get(sentiment_lower, 1),
+                            'dataset': 'twitter'
+                        })
+                    
+                    # Limit samples if specified
+                    if max_samples and len(data_list) >= max_samples:
+                        break
+                        
+            except Exception as e:
+                print(f"  Error reading Excel file: {e}")
+                import traceback
+                traceback.print_exc()
         
         df = pd.DataFrame(data_list)
         print(f"  Loaded {len(df)} samples from Twitter dataset")
         return df
     
-    def _load_from_structure(self, dataset_path: Path, dataset_name: str) -> List[Dict]:
-        """
-        Fallback method to load data by exploring directory structure
-        """
-        data_list = []
-        
-        # Look for images
-        image_extensions = ['*.jpg', '*.jpeg', '*.png', '*.gif']
-        images = []
-        for ext in image_extensions:
-            images.extend(list(dataset_path.rglob(ext)))
-        
-        print(f"  Found {len(images)} images in {dataset_name}")
-        
-        # Create basic entries (will need manual annotation or matching)
-        for img_path in images[:1000]:  # Limit for now
-            data_list.append({
-                'image_path': str(img_path),
-                'text': '',  # To be filled
-                'sentiment': 'neutral',
-                'sentiment_label': 1,
-                'dataset': dataset_name
-            })
-        
-        return data_list
-    
-    def load_all_datasets(self) -> pd.DataFrame:
+    def load_all_datasets(self, max_samples_per_dataset=None) -> pd.DataFrame:
         """
         Load all datasets and combine them
         Returns: Combined DataFrame
@@ -241,19 +316,19 @@ class DataLoader:
         datasets = []
         
         try:
-            df_single = self.load_mvsa_single()
+            df_single = self.load_mvsa_single(max_samples=max_samples_per_dataset)
             datasets.append(df_single)
         except Exception as e:
             print(f"Failed to load MVSA-Single: {e}")
         
         try:
-            df_multiple = self.load_mvsa_multiple()
+            df_multiple = self.load_mvsa_multiple(max_samples=max_samples_per_dataset)
             datasets.append(df_multiple)
         except Exception as e:
             print(f"Failed to load MVSA-Multiple: {e}")
         
         try:
-            df_twitter = self.load_twitter_data()
+            df_twitter = self.load_twitter_data(max_samples=max_samples_per_dataset)
             datasets.append(df_twitter)
         except Exception as e:
             print(f"Failed to load Twitter data: {e}")
@@ -274,7 +349,7 @@ class DataLoader:
         
         return combined_df
     
-    def validate_dataset(self, df: pd.DataFrame) -> Dict:
+    def validate_dataset(self, df: pd.DataFrame) -> dict:
         """
         Validate the loaded dataset
         Returns: Dictionary with validation statistics
@@ -336,7 +411,7 @@ class DataLoader:
 def main():
     """Main execution function"""
     print("="*60)
-    print("MULTIMODAL SENTIMENT ANALYSIS - DATA COLLECTION")
+    print("MULTIMODAL SENTIMENT ANALYSIS - DATA COLLECTION (FIXED)")
     print("="*60 + "\n")
     
     # Step 1: Download datasets
@@ -345,9 +420,9 @@ def main():
     
     print("\n" + "="*60 + "\n")
     
-    # Step 2: Load datasets
+    # Step 2: Load datasets (limit to 1000 per dataset for testing)
     loader = DataLoader()
-    combined_df = loader.load_all_datasets()
+    combined_df = loader.load_all_datasets(max_samples_per_dataset=1000)
     
     # Step 3: Validate data
     stats = loader.validate_dataset(combined_df)
