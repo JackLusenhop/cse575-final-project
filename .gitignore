@@ -1,0 +1,33 @@
+
+# Data files (too large for git)
+data/
+*.csv
+*.npy
+*.pkl
+*.h5
+
+# Kaggle cache
+.cache/
+**/.cache/
+
+# Model checkpoints
+*.pth
+*.pt
+*.ckpt
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# macOS
+.DS_Store
+
+# PyCharm
+.idea/
+
+# VS Code
+.vscode/
