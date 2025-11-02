@@ -7,6 +7,7 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.nn.utils.rnn import pad_sequence
 import torch.optim as optim
 from transformers import AutoModel, AutoTokenizer
+import torchinfo
 
 
 class TextualSentimentModel(nn.Module):
@@ -41,7 +42,7 @@ class TextualSentimentModel(nn.Module):
                                         nn.Softmax(dim=1))
 
         for param in self.roberta.parameters():
-            param.requires_grad = (True)
+            param.requires_grad = False
 
         self.to(device)
 
@@ -193,8 +194,9 @@ def test_textual_model():
                 loss = criterion(outputs, labels)
                 val_loss += loss.item()
                 _, predicted = torch.max(outputs, 1)
+                _, correct_label = torch.max(labels, 1)
                 total += labels.size(0)
-                correct += (predicted == labels).sum().item()
+                correct += (predicted == correct_label).sum().item()
 
         avg_val_loss = val_loss / len(val_loader)
         accuracy = 100 * correct / total
