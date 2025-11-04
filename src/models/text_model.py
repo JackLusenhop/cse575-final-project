@@ -1,5 +1,4 @@
 import os
-import re
 import pandas as pd
 import torch
 import torch.nn as nn
@@ -17,8 +16,7 @@ class TextualSentimentModel(nn.Module):
 
     def __init__(self,
                  num_classes=3,
-                 input_size=768,
-                 device='cuda' if torch.cuda.is_available() else 'cpu'):
+                 input_size=768):
         """
         Args:
     `       TODO
@@ -26,25 +24,22 @@ class TextualSentimentModel(nn.Module):
         super().__init__()
         self.num_classes = num_classes
         self.input_size = input_size
-        self.device = device
 
         self.roberta = AutoModel.from_pretrained('roberta-base')
 
         self.lstm = nn.LSTM(input_size=self.input_size,
-                            hidden_size=320,
+                            hidden_size=256,
                             num_layers=1,
                             batch_first=True)
 
         self.classifier = nn.Sequential(nn.Dropout(0.5),
-                                        nn.Linear(320, 80),
+                                        nn.Linear(256, 80),
                                         nn.Linear(80, 20),
                                         nn.Linear(20, self.num_classes),
                                         nn.Softmax(dim=1))
 
         for param in self.roberta.parameters():
             param.requires_grad = False
-
-        self.to(device)
 
     def forward(self, inputs):
         """
@@ -59,6 +54,20 @@ class TextualSentimentModel(nn.Module):
         return outputs
 
 
+# Function to calculate ground truth labels. This does not account for rows with conflicting labels. 
+def calculate_ground_truth(row):
+    text_label = row['text_label']
+    image_label = row['image_label']
+    if text_label == image_label:
+        ground_truth_label = text_label
+    elif text_label == 'neutral':
+        ground_truth_label = image_label
+    elif image_label == 'neutral':
+        ground_truth_label = text_label
+    else:
+        ground_truth_label = 'neutral'
+    return ground_truth_label
+        
 class TextualDataset(Dataset):
     """
     Text-only dataset with text-label
@@ -86,12 +95,17 @@ class TextualDataset(Dataset):
         df = pd.read_csv(labels_file, sep="\t")
 
         # Split the 'text,image' column into two separate columns
-        df[['text_label', 'image_label']
-           ] = df['text,image'].str.split(',', expand=True)
+        df[['text_label', 'image_label']] = df['text,image'].str.split(',', expand=True)
 
         # Optionally drop the original combined column
         df = df.drop(columns=['text,image'])
 
+        # Remove conflicting labels
+        condition = ((df['text_label'] == 'positive') & (df['image_label'] == 'negative')) | ((df['text_label'] == 'negative') & (df['image_label'] == 'positive'))
+        df = df.drop(df[condition].index)
+
+        df['ground_truth'] = df.apply(calculate_ground_truth, axis=1)    
+        
         return df
 
     def __len__(self):
@@ -103,7 +117,7 @@ class TextualDataset(Dataset):
 
         row = self.raw_text.iloc[idx]
         item_id = row['ID']
-        label_str = row['text_label']
+        label_str = row['ground_truth']
         text_path = os.path.join(self.data_dir, f"{item_id}.txt")
 
         with open(text_path, "r", encoding="latin-1") as f:
@@ -147,9 +161,7 @@ def collate(batch):
 
 
 def test_textual_model():
-    num_epochs = 5
     batch_size = 32
-    learning_rate = 1e-4
 
     text_dataset = TextualDataset('notebooks/data/raw/mvsa-single/MVSA_Single')
     dataset_size = len(text_dataset)
@@ -158,38 +170,54 @@ def test_textual_model():
     train_data, val_data = random_split(
         text_dataset, [train_size, validation_size])
 
-   # Create DataLoaders
+    # Create DataLoaders
     train_loader = DataLoader(
         train_data, batch_size=batch_size, shuffle=True, collate_fn=collate)
     val_loader = DataLoader(
         val_data, batch_size=batch_size, collate_fn=collate)
 
+    num_epochs = 30
+    learning_rate = 1e-5
+    device='cuda' if torch.cuda.is_available() else 'cpu'
+
     model = TextualSentimentModel()
+    model = nn.DataParallel(model)
+    model.to(device)
+
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
     # Training loop
     for epoch in range(num_epochs):
+        print(f"Starting TRAINING for epoch {epoch+1}...")
         model.train()
         running_loss = 0.0
         for inputs, labels in train_loader:
+            # Send inputs and labels to device
+            for key, value in inputs.items():
+                inputs[key] = inputs[key].to(device)
+            labels = labels.to(device)
             optimizer.zero_grad()
             outputs = model(inputs)
             loss = criterion(outputs, labels)
-            print(loss.item())
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
 
         avg_train_loss = running_loss / len(train_loader)
-
+        
         # Validation loop
+        print(f"Starting VALIDATION for epoch {epoch+1}...")
         model.eval()
         val_loss = 0.0
         correct = 0
         total = 0
         with torch.no_grad():
             for inputs, labels in val_loader:
+                # Send inputs and labels to device
+                for key, value in inputs.items():
+                    inputs[key] = inputs[key].to(device)
+                labels = labels.to(device)
                 outputs = model(inputs)
                 loss = criterion(outputs, labels)
                 val_loss += loss.item()
@@ -197,15 +225,16 @@ def test_textual_model():
                 _, correct_label = torch.max(labels, 1)
                 total += labels.size(0)
                 correct += (predicted == correct_label).sum().item()
-
+        
         avg_val_loss = val_loss / len(val_loader)
         accuracy = 100 * correct / total
-
+        
         print(f"Epoch [{epoch+1}/{num_epochs}] "
                 f"Train Loss: {avg_train_loss:.4f} "
                 f"Val Loss: {avg_val_loss:.4f} "
                 f"Val Acc: {accuracy:.2f}%")
 
+    torch.save(model.state_dict(), "text_model.pt")
 
 if __name__ == "__main__":
     test_textual_model()
