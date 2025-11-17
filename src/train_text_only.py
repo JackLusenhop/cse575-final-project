@@ -8,8 +8,14 @@ from load_data import DataLoader
 def main():
     loader = DataLoader(base_path='../data')
 
-    mvsa_single = loader.load_mvsa_single()
-    print(mvsa_single.loc[:,['col1', 'col3']].head())
+    df = loader.load_mvsa_single()
+
+    # Remove conflicting labels
+    condition = ((df['text_sentiment'] == 'positive') & (df['image_sentiment'] == 'negative')) \
+        | ((df['text_sentiment'] == 'negative') & (df['image_sentiment'] == 'positive'))
+    df = df.drop(df[condition].index)
+
+    print(len(df))
 
 if __name__ == "__main__":
     main()

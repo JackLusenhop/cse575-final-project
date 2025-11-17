@@ -113,6 +113,8 @@ class DataLoader:
                     else:
                         text_sentiment = labels
                         image_sentiment = labels
+
+                    combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
                     
                     # Get paths
                     text_path = dataset_path / 'data' / f"{img_id}.txt"
@@ -134,7 +136,8 @@ class DataLoader:
                             'text': text_content,
                             'text_sentiment': text_sentiment.lower(),
                             'image_sentiment': image_sentiment.lower(),
-                            'sentiment_label': self.sentiment_map.get(text_sentiment.lower(), 1),
+                            'combined_sentiment': combined_sentiment,
+                            'sentiment_label': self.sentiment_map.get(combined_sentiment, 1),
                             'dataset': 'mvsa-single'
                         })
                 
@@ -143,6 +146,12 @@ class DataLoader:
                     break
         
         df = pd.DataFrame(data_list)
+        
+        # Remove conflicting labels
+        condition = ((df['text_sentiment'] == 'positive') & (df['image_sentiment'] == 'negative')) \
+            | ((df['text_sentiment'] == 'negative') & (df['image_sentiment'] == 'positive'))
+        df = df.drop(df[condition].index)
+
         print(f"  Loaded {len(df)} samples from MVSA-Single")
         return df
     
@@ -183,6 +192,8 @@ class DataLoader:
                     else:
                         text_sentiment = first_annotation
                         image_sentiment = first_annotation
+
+                    combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
                     
                     # Get paths
                     text_path = dataset_path / 'data' / f"{img_id}.txt"
@@ -204,7 +215,8 @@ class DataLoader:
                             'text': text_content,
                             'text_sentiment': text_sentiment.lower(),
                             'image_sentiment': image_sentiment.lower(),
-                            'sentiment_label': self.sentiment_map.get(text_sentiment.lower(), 1),
+                            'combined_sentiment': combined_sentiment,
+                            'sentiment_label': self.sentiment_map.get(combined_sentiment, 1),
                             'dataset': 'mvsa-multiple'
                         })
                 
@@ -407,18 +419,16 @@ class DataLoader:
         print(f"\nProcessed data saved to: {output_path}")
         return output_path
     
-def calculate_ground_truth(row):
+def calculate_ground_truth_sentiment(text_sentiment, image_sentiment):
     """
-    Function to calculate ground truth labels. This does not account for rows with conflicting labels. 
+    Function to calculate ground truth labels
     """
-    text_label = row['text_sentiment']
-    image_label = row['image_sentiment']
-    if text_label == image_label:
-        ground_truth_label = text_label
-    elif text_label == 'neutral':
-        ground_truth_label = image_label
-    elif image_label == 'neutral':
-        ground_truth_label = text_label
+    if text_sentiment == image_sentiment:
+        ground_truth_label = text_sentiment
+    elif text_sentiment == 'neutral':
+        ground_truth_label = image_sentiment
+    elif image_sentiment == 'neutral':
+        ground_truth_label = text_sentiment
     else:
         ground_truth_label = 'neutral'
     return ground_truth_label
