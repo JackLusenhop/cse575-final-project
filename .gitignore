@@ -31,3 +31,6 @@ env/
 
 # VS Code
 .vscode/
+
+# Python cache
+**/__pycache__/

@@ -54,8 +54,10 @@ class TextualSentimentModel(nn.Module):
         return outputs
 
 
-# Function to calculate ground truth labels. This does not account for rows with conflicting labels. 
 def calculate_ground_truth(row):
+    """
+    Function to calculate ground truth labels. This does not account for rows with conflicting labels. 
+    """
     text_label = row['text_label']
     image_label = row['image_label']
     if text_label == image_label:

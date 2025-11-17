@@ -406,6 +406,22 @@ class DataLoader:
         df.to_csv(output_path, index=False)
         print(f"\nProcessed data saved to: {output_path}")
         return output_path
+    
+def calculate_ground_truth(row):
+    """
+    Function to calculate ground truth labels. This does not account for rows with conflicting labels. 
+    """
+    text_label = row['text_sentiment']
+    image_label = row['image_sentiment']
+    if text_label == image_label:
+        ground_truth_label = text_label
+    elif text_label == 'neutral':
+        ground_truth_label = image_label
+    elif image_label == 'neutral':
+        ground_truth_label = text_label
+    else:
+        ground_truth_label = 'neutral'
+    return ground_truth_label
 
 
 def main():
