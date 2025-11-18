@@ -6,7 +6,6 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.nn.utils.rnn import pad_sequence
 import torch.optim as optim
 from transformers import AutoModel, AutoTokenizer
-import torchinfo
 
 
 class TextualSentimentModel(nn.Module):
@@ -75,7 +74,7 @@ class TextualDataset(Dataset):
     Text-only dataset with text-label
     """
 
-    def __init__(self, base_dir):
+    def __init__(self, base_dir, tokenizer):
         """
         Args:
             base_dir (string): Path to base directory containing data

@@ -235,6 +235,38 @@ class MultimodalDataModule:
             'test': self.test_dataset.get_dataset_info()
         }
 
+class TextualDataset(Dataset):
+    """
+    Text-only dataset with text-label
+    """
+
+    def __init__(self, dataframe, tokenizer):
+        """
+        Args:
+            base_dir (string): Path to base directory containing data
+        """
+        self.tokenizer = tokenizer
+        self.dataframe = dataframe
+
+    def __len__(self):
+        return len(self.dataframe)
+
+    def __getitem__(self, idx):
+        if torch.is_tensor(idx):
+            idx = idx.tolist()
+
+        row = self.dataframe.iloc[idx]
+        
+        text = row['text']
+
+        encoding = self.tokenizer(text, return_tensors='pt')
+
+        label = torch.tensor(row['sentiment_label'])
+
+        encoding['input_ids'] = encoding['input_ids'].squeeze(0)
+        encoding['attention_mask'] = encoding['attention_mask'].squeeze(0)
+
+        return encoding, label
 
 def collate_multimodal_batch(batch):
     """

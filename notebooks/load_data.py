@@ -6,6 +6,7 @@ Handles downloading and loading MVSA-Single, MVSA-Multiple, and Twitter datasets
 
 import kagglehub
 import os
+from collections import Counter
 import shutil
 import pandas as pd
 from PIL import Image
@@ -102,6 +103,8 @@ class DataLoader:
             for line in lines[1:]:  # Skip header
                 parts = line.strip().split('\t')
                 if len(parts) >= 2:
+                    is_usable_data = True
+
                     img_id = parts[0].strip()
                     labels = parts[1].strip()
                     
@@ -114,7 +117,10 @@ class DataLoader:
                         text_sentiment = labels
                         image_sentiment = labels
 
-                    combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
+                    # Case text image mismatch
+                    if (text_sentiment == 'positive' and image_sentiment == 'negative') or \
+                        (text_sentiment == 'negative' and image_sentiment == 'positive'):
+                        is_usable_data = False
                     
                     # Get paths
                     text_path = dataset_path / 'data' / f"{img_id}.txt"
@@ -130,7 +136,9 @@ class DataLoader:
                             print(f"  Error reading text file {img_id}: {e}")
                     
                     # Check if image exists
-                    if img_path.exists() and text_content:
+                    if img_path.exists() and text_content and is_usable_data:
+                        combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
+
                         data_list.append({
                             'image_path': str(img_path),
                             'text': text_content,
@@ -146,12 +154,6 @@ class DataLoader:
                     break
         
         df = pd.DataFrame(data_list)
-        
-        # Remove conflicting labels
-        condition = ((df['text_sentiment'] == 'positive') & (df['image_sentiment'] == 'negative')) \
-            | ((df['text_sentiment'] == 'negative') & (df['image_sentiment'] == 'positive'))
-        df = df.drop(df[condition].index)
-
         print(f"  Loaded {len(df)} samples from MVSA-Single")
         return df
     
@@ -180,21 +182,34 @@ class DataLoader:
             for line in lines[1:]:  # Skip header
                 parts = line.strip().split('\t')
                 if len(parts) >= 2:
+                    is_usable_data = True
+
                     img_id = parts[0].strip()
                     
-                    # Parse multiple annotations (use first annotator's text sentiment)
-                    first_annotation = parts[1].strip()
-                    label_parts = first_annotation.split(',')
-                    
-                    if len(label_parts) >= 2:
-                        text_sentiment = label_parts[0].strip()
-                        image_sentiment = label_parts[1].strip()
-                    else:
-                        text_sentiment = first_annotation
-                        image_sentiment = first_annotation
+                    # Parse multiple annotations
+                    annotations = parts[1:4]
 
-                    combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
+                    # Parse "text,image" format
+                    text_annotations = []
+                    image_annotations = []
+
+                    for annotation in annotations:
+                        label_parts = annotation.strip().split(',')
+                        text_annotations.append(label_parts[0].strip())
+                        image_annotations.append(label_parts[1].strip())
+
+                    text_sentiment = labels_majority_vote(text_annotations)
+                    image_sentiment = labels_majority_vote(image_annotations)
                     
+                    # Case no majority vote
+                    if text_sentiment == None or image_sentiment == None:
+                        is_usable_data = False
+                    
+                    # Case text image mismatch
+                    if (text_sentiment == 'positive' and image_sentiment == 'negative') or \
+                        (text_sentiment == 'negative' and image_sentiment == 'positive'):
+                        is_usable_data = False
+
                     # Get paths
                     text_path = dataset_path / 'data' / f"{img_id}.txt"
                     img_path = dataset_path / 'data' / f"{img_id}.jpg"
@@ -209,7 +224,9 @@ class DataLoader:
                             print(f"  Error reading text file {img_id}: {e}")
                     
                     # Check if image exists
-                    if img_path.exists() and text_content:
+                    if img_path.exists() and text_content and is_usable_data:
+                        combined_sentiment = calculate_ground_truth_sentiment(text_sentiment.lower(), image_sentiment.lower())
+
                         data_list.append({
                             'image_path': str(img_path),
                             'text': text_content,
@@ -432,6 +449,23 @@ def calculate_ground_truth_sentiment(text_sentiment, image_sentiment):
     else:
         ground_truth_label = 'neutral'
     return ground_truth_label
+
+
+def labels_majority_vote(labels):
+    """
+    Given a list of sentiments, returns the majority
+    """
+    counter = Counter(labels)
+    most_common = counter.most_common()
+    if len(most_common) == 1:
+        # All agree
+        return most_common[0][0]
+    elif most_common[0][1] > most_common[1][1]:
+        # Clear majority
+        return most_common[0][0]
+    else:
+        # Tie (e.g. 1/1/1 or 1/2/0 tie)
+        return None
 
 
 def main():
