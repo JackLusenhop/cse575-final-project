@@ -1,401 +1,274 @@
-"""
-Utility functions for multimodal sentiment analysis
-Image preprocessing, feature extraction helpers, and visualization
-"""
+import os
+from dotenv import load_dotenv
+load_dotenv()
 
-import torch
-import torchvision.transforms as transforms
-from PIL import Image
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
+class ProgressTracker:
+    def __init__(self): self.reset()
+    def reset(self): self.s=0.0; self.n=0
+    def update(self, val, k=1): self.s += float(val)*k; self.n += k
+    @property
+    def avg(self): return self.s / max(1, self.n)
+
+class EnvironmentLoader:
+
+    @staticmethod
+    def get_str(key, default_value):
+        return os.environ.get(key, default_value)
+
+    @staticmethod
+    def get_int(key, default_value):
+        return int(os.environ.get(key, default_value))
+
+    @staticmethod
+    def get_float(key, default_value):
+        return float(os.environ.get(key, default_value))
+
+    @staticmethod
+    def get_boolean(key: str, default: bool):
+        val = os.environ.get(key, "")
+        if val == "":
+            return default
+        val = val.strip().lower()
+        return val in ("1","true","yes","y","on","t")
+
+import pickle
 from pathlib import Path
-from typing import List, Dict, Optional, Union
-import pandas as pd
-import warnings
-warnings.filterwarnings('ignore')
+import torch
+import torch.nn as nn
 
+class TrainingHelper:
 
-class ImagePreprocessor:
-    """
-    Image preprocessing pipeline for sentiment analysis
-    Includes resizing, normalization, and data augmentation
-    """
+    @staticmethod
+    def atomic_torch_save(obj, path: Path):
+        tmp = Path(str(path) + ".tmp")
+        torch.save(obj, tmp)
+        os.replace(tmp, path) 
+
+    @staticmethod
+    def safe_load(path: Path, device):
+        try:
+            print(f"[Resume] Trying: {path.resolve()}")
+            return torch.load(path, map_location=device, weights_only=False)
+        except (pickle.UnpicklingError, EOFError, RuntimeError, IsADirectoryError) as e:
+            print(f"[Resume] Failed to load '{path}': {e}")
+            return None
     
-    def __init__(self, 
-                 image_size=224,
-                 augment=False,
-                 normalize=True):
-        """
-        Args:
-            image_size: Target image size (will be image_size x image_size)
-            augment: Whether to apply data augmentation
-            normalize: Whether to normalize with ImageNet stats
-        """
-        self.image_size = image_size
-        self.augment = augment
-        self.normalize = normalize
-        
-        self.train_transform = self._get_train_transform()
-        self.eval_transform = self._get_eval_transform()
-    
-    def _get_train_transform(self):
-        """Get training transformation pipeline"""
-        transform_list = []
-        
-        # Resize and crop
-        transform_list.append(transforms.Resize(int(self.image_size * 1.15)))
-        
-        if self.augment:
-            # Data augmentation
-            transform_list.extend([
-                transforms.RandomCrop(self.image_size),
-                transforms.RandomHorizontalFlip(p=0.5),
-                transforms.ColorJitter(
-                    brightness=0.2,
-                    contrast=0.2,
-                    saturation=0.2,
-                    hue=0.1
-                ),
-                transforms.RandomRotation(10),
-            ])
-        else:
-            transform_list.append(transforms.CenterCrop(self.image_size))
-        
-        # Convert to tensor
-        transform_list.append(transforms.ToTensor())
-        
-        # Normalization
-        if self.normalize:
-            transform_list.append(
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406],
-                    std=[0.229, 0.224, 0.225]
-                )
-            )
-        
-        return transforms.Compose(transform_list)
-    
-    def _get_eval_transform(self):
-        """Get evaluation transformation pipeline"""
-        transform_list = [
-            transforms.Resize(int(self.image_size * 1.15)),
-            transforms.CenterCrop(self.image_size),
-            transforms.ToTensor()
-        ]
-        
-        if self.normalize:
-            transform_list.append(
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406],
-                    std=[0.229, 0.224, 0.225]
-                )
-            )
-        
-        return transforms.Compose(transform_list)
-    
-    def get_train_transform(self):
-        """Get training transform"""
-        return self.train_transform
-    
-    def get_eval_transform(self):
-        """Get evaluation transform"""
-        return self.eval_transform
-    
-    def preprocess_image(self, image_path: str, mode='eval') -> torch.Tensor:
-        """
-        Preprocess a single image
-        
-        Args:
-            image_path: Path to image
-            mode: 'train' or 'eval'
+    @staticmethod
+    def unfreeze_blocks(model, blocks=("layer4",)):
+
+        def _set_bn_eval(m):
+            if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
+                m.eval()
+                m.track_running_stats = False
+                for p in m.parameters():
+                    p.requires_grad = False
+
+        bb = model.feature_extractor.backbone
+        # freeze all
+        for p in bb.parameters(): 
+            p.requires_grad = False
+        # unfreeze selected blocks
+        names = dict(bb.named_children())
+        for name, child in names.items():
+            if name in blocks:
+                for p in child.parameters():
+                    p.requires_grad = True
+            else:
+                child.apply(_set_bn_eval)
             
-        Returns:
-            Preprocessed image tensor
-        """
-        image = Image.open(image_path).convert('RGB')
-        
-        if mode == 'train':
-            return self.train_transform(image)
-        else:
-            return self.eval_transform(image)
-    
-    def preprocess_batch(self, image_paths: List[str], mode='eval') -> torch.Tensor:
-        """
-        Preprocess a batch of images
-        
-        Args:
-            image_paths: List of image paths
-            mode: 'train' or 'eval'
-            
-        Returns:
-            Batch of preprocessed images [batch_size, 3, H, W]
-        """
-        images = []
-        for path in image_paths:
-            try:
-                img = self.preprocess_image(path, mode)
-                images.append(img)
-            except Exception as e:
-                print(f"Error preprocessing {path}: {e}")
-                # Add zero tensor for failed images
-                images.append(torch.zeros(3, self.image_size, self.image_size))
-        
-        return torch.stack(images)
+    @staticmethod
+    def metrics_logger(base_path):
 
+        import csv
+        from torch.utils.tensorboard import SummaryWriter
 
-class FeatureExtractorHelper:
-    """
-    Helper class for extracting and saving features
-    """
-    
-    def __init__(self, visual_model, device='cuda'):
-        """
-        Args:
-            visual_model: Visual feature extraction model
-            device: Device to run on
-        """
-        self.model = visual_model
-        self.device = device
-        self.model.to(device)
-        self.model.eval()
-    
-    def extract_features_from_dataframe(self, 
-                                       df: pd.DataFrame,
-                                       batch_size: int = 32,
-                                       save_path: Optional[str] = None) -> np.ndarray:
-        """
-        Extract visual features for all images in dataframe
-        
-        Args:
-            df: DataFrame with 'image_path' column
-            batch_size: Batch size for processing
-            save_path: Optional path to save features
-            
-        Returns:
-            Feature matrix [num_samples, feature_dim]
-        """
-        features_list = []
-        
-        image_paths = df['image_path'].tolist()
-        num_batches = len(image_paths) // batch_size + (1 if len(image_paths) % batch_size != 0 else 0)
-        
-        print(f"Extracting features for {len(image_paths)} images...")
-        
+        metrics_path = base_path / "metrics.csv"
+        tb_dir = base_path / "tb"
+        tb_dir.mkdir(parents=True, exist_ok=True)
+        writer = SummaryWriter(log_dir=str(tb_dir))
+        # create CSV header first time
+        if not metrics_path.exists():
+            with open(metrics_path, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["epoch", "train_loss", "val_acc", "val_f1", "lr", "epoch_seconds"])
+        return writer, metrics_path
+
+    @staticmethod
+    def log_metrics(writer, metrics_path, epoch, loss_meter, val_acc, val_f1, scheduler, elapsed):
+
+        import csv 
+
+        # log to TensorBoard (one point per epoch)
+        writer.add_scalar("Train/Loss", loss_meter.avg, epoch)
+        writer.add_scalar("Val/Acc",   val_acc,        epoch)
+        writer.add_scalar("Val/MacroF1", val_f1,       epoch)
+        writer.add_scalar("LR",        scheduler.get_last_lr()[0], epoch)
+
+        # append CSV row
+        with open(metrics_path, "a", newline="") as f:
+            w = csv.writer(f)
+            w.writerow([epoch, f"{loss_meter.avg:.6f}", f"{val_acc:.6f}",
+                        f"{val_f1:.6f}", f"{scheduler.get_last_lr()[0]:.8f}",
+                        f"{elapsed:.2f}"])
+
+    @staticmethod
+    def print_trainable_summary(model, tag="[FT]"):
+        total = sum(p.numel() for p in model.parameters())
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"{tag} Trainable params: {trainable:,} / {total:,} ({trainable/total:.1%})")
+
+    @staticmethod
+    def evaluate_detailed(model, loader, device, class_names=None, writer=None, epoch=None, save_path=None):
+        import numpy as np
+        from sklearn.metrics import classification_report, confusion_matrix
+        import matplotlib.pyplot as plt
+
+        model.eval()
+        preds, labels = [], []
         with torch.no_grad():
-            for i in range(num_batches):
-                start_idx = i * batch_size
-                end_idx = min((i + 1) * batch_size, len(image_paths))
-                batch_paths = image_paths[start_idx:end_idx]
-                
-                # Extract features
-                batch_features = self.model.extract_features_batch(batch_paths)
-                features_list.append(batch_features.cpu().numpy())
-                
-                if (i + 1) % 10 == 0:
-                    print(f"  Processed {end_idx}/{len(image_paths)} images")
-        
-        # Concatenate all features
-        all_features = np.vstack(features_list)
-        
-        print(f"Feature extraction complete. Shape: {all_features.shape}")
-        
-        # Save if path provided
-        if save_path:
-            np.save(save_path, all_features)
-            print(f"Features saved to {save_path}")
-        
-        return all_features
-    
-    def save_features_with_metadata(self,
-                                    df: pd.DataFrame,
-                                    features: np.ndarray,
-                                    save_dir: str):
-        """
-        Save features along with metadata
-        
-        Args:
-            df: DataFrame with sample information
-            features: Feature matrix
-            save_dir: Directory to save to
-        """
-        save_dir = Path(save_dir)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Save features
-        np.save(save_dir / 'visual_features.npy', features)
-        
-        # Save metadata
-        metadata = df[['image_path', 'text', 'sentiment_label']].copy()
-        metadata.to_csv(save_dir / 'metadata.csv', index=False)
-        
-        print(f"Features and metadata saved to {save_dir}")
+            for batch in loader:
+                x = batch.get("images", batch.get("image"))
+                y = batch.get("labels", batch.get("label"))
+                if isinstance(x, list):
+                    x = torch.stack(x, dim=0)
+                logits = model(x.to(device))
+                preds.append(logits.argmax(1).cpu())
+                labels.append(y.cpu())
+        y_pred = torch.cat(preds).numpy()
+        y_true = torch.cat(labels).numpy()
 
+        # Text report 
+        print("\n[Detailed Validation Report]")
+        print(classification_report(y_true, y_pred, target_names=class_names))
 
-class VisualizationHelper:
-    """
-    Helper class for visualizing results and attention weights
-    """
-    
-    @staticmethod
-    def plot_confusion_matrix(y_true, y_pred, labels=['Negative', 'Neutral', 'Positive']):
-        """Plot confusion matrix"""
-        from sklearn.metrics import confusion_matrix
-        
+        # Confusion matrix 
         cm = confusion_matrix(y_true, y_pred)
-        
-        plt.figure(figsize=(8, 6))
-        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
-                   xticklabels=labels, yticklabels=labels)
-        plt.title('Confusion Matrix')
-        plt.ylabel('True Label')
-        plt.xlabel('Predicted Label')
+        fig = plt.figure(figsize=(4,4))
+        plt.imshow(cm, interpolation="nearest")
+        plt.title("Confusion Matrix")
+        plt.colorbar()
+        ticks = np.arange(cm.shape[0])
+        if class_names: plt.xticks(ticks, class_names, rotation=45, ha="right")
+        else: plt.xticks(ticks, ticks)
+        if class_names: plt.yticks(ticks, class_names)
+        else: plt.yticks(ticks, ticks)
+        plt.ylabel("True")
+        plt.xlabel("Pred")
         plt.tight_layout()
-        return plt.gcf()
-    
+        if writer and epoch is not None:
+            writer.add_figure("Val/ConfusionMatrix", fig, global_step=epoch)
+
+        from pathlib import Path
+        save_path = "checkpoints/confusion_matrix.png"
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=200, bbox_inches="tight")
+        print(f"[Artifacts] Saved confusion matrix to {save_path}")
+
+        plt.close(fig)
+
+
     @staticmethod
-    def plot_training_history(history: Dict):
-        """Plot training history"""
-        fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-        
-        # Plot loss
-        axes[0].plot(history['train_loss'], label='Train Loss')
-        axes[0].plot(history['val_loss'], label='Val Loss')
-        axes[0].set_xlabel('Epoch')
-        axes[0].set_ylabel('Loss')
-        axes[0].set_title('Training and Validation Loss')
-        axes[0].legend()
-        axes[0].grid(True)
-        
-        # Plot accuracy
-        axes[1].plot(history['train_acc'], label='Train Accuracy')
-        axes[1].plot(history['val_acc'], label='Val Accuracy')
-        axes[1].set_xlabel('Epoch')
-        axes[1].set_ylabel('Accuracy')
-        axes[1].set_title('Training and Validation Accuracy')
-        axes[1].legend()
-        axes[1].grid(True)
-        
-        plt.tight_layout()
-        return fig
-    
+    def evaluate_by_dataset(model, loader, device):
+        from collections import defaultdict
+        import numpy as np
+        import torch
+
+        model.eval()
+        buckets = defaultdict(lambda: {'preds': [], 'labels': []})
+
+        with torch.no_grad():
+            for batch in loader:
+                x = batch.get('images', batch.get('image'))
+                y = batch.get('labels', batch.get('label'))
+                ds = batch.get('dataset', ['unknown'] * len(y))
+
+                if isinstance(x, list):
+                    x = torch.stack(x, dim=0)
+
+                logits = model(x.to(device, non_blocking=True))
+                p = logits.argmax(1).cpu().numpy()
+                y = y.cpu().numpy()
+
+                for name, pi, yi in zip(ds, p, y):
+                    buckets[str(name)]['preds'].append(int(pi))
+                    buckets[str(name)]['labels'].append(int(yi))
+
+        print("\n[Per-dataset validation metrics]")
+        print(f"{'dataset':<18} {'N':>5} {'Acc':>7} {'MacroF1':>8}")
+        print("-" * 42)
+
+        for name in sorted(buckets.keys()):
+            preds = np.array(buckets[name]['preds'])
+            labels = np.array(buckets[name]['labels'])
+            n = labels.size
+
+            if n == 0:
+                acc = 0.0
+                macro_f1 = 0.0
+            else:
+                acc = float((preds == labels).mean())
+                C = int(labels.max() + 1)
+                f1s = []
+                for c in range(C):
+                    tp = np.sum((preds == c) & (labels == c))
+                    fp = np.sum((preds == c) & (labels != c))
+                    fn = np.sum((preds != c) & (labels == c))
+                    prec = tp / (tp + fp + 1e-12)
+                    rec  = tp / (tp + fn + 1e-12)
+                    f1s.append(2 * prec * rec / (prec + rec + 1e-12))
+                macro_f1 = float(np.mean(f1s))
+
+            print(f"{name:<18} {n:>5} {acc:>7.4f} {macro_f1:>8.4f}")
+
     @staticmethod
-    def plot_attention_weights(text_attention, visual_attention, 
-                              sample_text="Sample Text", 
-                              image_path=None):
-        """
-        Visualize attention weights
+    def stratified_data_split(df, train_ratio, val_ratio, test_ratio,
+                                          train_tfms, eval_tfms, seed=42):
         
-        Args:
-            text_attention: Attention weights for text
-            visual_attention: Attention weights for visual
-            sample_text: Text to display
-            image_path: Optional image path to display
-        """
-        fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-        
-        # Plot text attention
-        if text_attention is not None:
-            axes[0].bar(range(len(text_attention)), text_attention.flatten())
-            axes[0].set_title('Text Attention Weights')
-            axes[0].set_xlabel('Position')
-            axes[0].set_ylabel('Attention Weight')
-        
-        # Plot visual attention
-        if visual_attention is not None:
-            axes[1].bar(range(len(visual_attention)), visual_attention.flatten())
-            axes[1].set_title('Visual Attention Weights')
-            axes[1].set_xlabel('Position')
-            axes[1].set_ylabel('Attention Weight')
-        
-        plt.tight_layout()
-        return fig
-    
-    @staticmethod
-    def plot_modality_gates(gates: np.ndarray, 
-                           labels=['Text', 'Visual']):
-        """
-        Visualize modality gate values
-        
-        Args:
-            gates: Gate values [num_samples, 2]
-            labels: Labels for modalities
-        """
-        plt.figure(figsize=(10, 6))
-        
-        # Plot distribution
-        for i, label in enumerate(labels):
-            plt.hist(gates[:, i], alpha=0.6, label=label, bins=30)
-        
-        plt.xlabel('Gate Value')
-        plt.ylabel('Frequency')
-        plt.title('Distribution of Modality Gate Values')
-        plt.legend()
-        plt.grid(True, alpha=0.3)
-        plt.tight_layout()
-        return plt.gcf()
-    
-    @staticmethod
-    def visualize_sample_predictions(images, texts, true_labels, pred_labels, 
-                                    label_names=['Negative', 'Neutral', 'Positive'],
-                                    num_samples=4):
-        """
-        Visualize sample predictions with images and text
-        """
-        fig, axes = plt.subplots(2, num_samples, figsize=(16, 8))
-        
-        for i in range(min(num_samples, len(images))):
-            # Denormalize image
-            img = images[i].cpu().numpy().transpose(1, 2, 0)
-            img = img * np.array([0.229, 0.224, 0.225]) + np.array([0.485, 0.456, 0.406])
-            img = np.clip(img, 0, 1)
-            
-            # Show image
-            axes[0, i].imshow(img)
-            axes[0, i].axis('off')
-            axes[0, i].set_title(f'True: {label_names[true_labels[i]]}\n'
-                                f'Pred: {label_names[pred_labels[i]]}')
-            
-            # Show text
-            axes[1, i].text(0.5, 0.5, texts[i][:100] + '...', 
-                          ha='center', va='center', wrap=True, fontsize=9)
-            axes[1, i].axis('off')
-        
-        plt.tight_layout()
-        return fig
+        import numpy as np
+        import pandas as pd
+        from src.dataset import MultimodalSentimentDataset
 
+        assert abs(train_ratio + val_ratio + test_ratio - 1.0) < 1e-6
+        rng = np.random.RandomState(seed)
 
-def denormalize_image(tensor: torch.Tensor) -> np.ndarray:
-    """
-    Denormalize image tensor for visualization
-    
-    Args:
-        tensor: Normalized image tensor [C, H, W]
-        
-    Returns:
-        Denormalized numpy array [H, W, C]
-    """
-    img = tensor.cpu().numpy().transpose(1, 2, 0)
-    img = img * np.array([0.229, 0.224, 0.225]) + np.array([0.485, 0.456, 0.406])
-    img = np.clip(img, 0, 1)
-    return img
+        trains, vals, tests = [], [], []
+        for name, g in df.groupby('dataset', dropna=False):
+            g = g.sample(frac=1.0, random_state=seed)  # shuffle per dataset
+            n = len(g)
+            n_train = int(n * train_ratio)
+            n_val   = int(n * val_ratio)
+            trains.append(g.iloc[:n_train])
+            vals.append(g.iloc[n_train:n_train+n_val])
+            tests.append(g.iloc[n_train+n_val:])
 
+        train_df = pd.concat(trains).sample(frac=1.0, random_state=seed).reset_index(drop=True)
+        val_df   = pd.concat(vals).reset_index(drop=True)
+        test_df  = pd.concat(tests).reset_index(drop=True)
 
-def test_preprocessing():
-    """Test preprocessing utilities"""
-    print("Testing Image Preprocessor...")
-    
-    preprocessor = ImagePreprocessor(
-        image_size=224,
-        augment=True,
-        normalize=True
-    )
-    
-    print(f"Train transform: {preprocessor.get_train_transform()}")
-    print(f"Eval transform: {preprocessor.get_eval_transform()}")
-    
-    print("\nPreprocessing utilities test completed!")
+        print("[Split] Per-dataset counts:")
+        for split_name, d in [("TRAIN", train_df), ("VAL", val_df), ("TEST", test_df)]:
+            print(split_name, "\n", d["dataset"].value_counts(dropna=False), "\n")
 
+        train_ds = MultimodalSentimentDataset(train_df, image_transform=train_tfms,
+                                            max_text_length=128, filter_missing=False)
+        val_ds   = MultimodalSentimentDataset(val_df,   image_transform=eval_tfms,
+                                            max_text_length=128, filter_missing=False)
+        test_ds  = MultimodalSentimentDataset(test_df,  image_transform=eval_tfms,
+                                            max_text_length=128, filter_missing=False)
+        return train_ds, val_ds, test_ds
 
-if __name__ == "__main__":
-    test_preprocessing()
+class EarlyStopper:
+    def __init__(self, patience=6, min_delta=1e-4):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best = -float("inf")
+        self.bad_epochs = 0
+    def step(self, metric):
+        if metric > self.best + self.min_delta:
+            self.best = metric
+            self.bad_epochs = 0
+            return False 
+        else:
+            self.bad_epochs += 1
+            return self.bad_epochs >= self.patience
+

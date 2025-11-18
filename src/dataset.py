@@ -7,11 +7,12 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 import pandas as pd
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFile, UnidentifiedImageError
 from pathlib import Path
 from typing import Dict, Tuple, Optional
 import warnings
 warnings.filterwarnings('ignore')
+
 
 
 class MultimodalSentimentDataset(Dataset):
@@ -35,72 +36,84 @@ class MultimodalSentimentDataset(Dataset):
         self.df = dataframe.copy()
         self.image_transform = image_transform
         self.max_text_length = max_text_length
+        self._fallback = self._make_fallback(image_transform)
         
-        # Filter out samples with missing data if requested
-        if filter_missing:
-            self.df = self._filter_valid_samples()
+        self.df = self._filter_valid_samples()
         
         # Reset index
         self.df = self.df.reset_index(drop=True)
-        
         print(f"Dataset initialized with {len(self.df)} samples")
     
+    def _make_fallback(self, tfm):
+        """Return a transformed black image so stats/normalization match real samples."""
+        img = Image.new("RGB", (224, 224), (0, 0, 0))
+        if tfm is not None:
+            return tfm(img)
+        return transforms.ToTensor()(img)
+
     def _filter_valid_samples(self):
-        """Filter out samples with missing images or text"""
-        valid_mask = pd.notna(self.df['image_path']) & \
-                     pd.notna(self.df['text']) & \
-                     (self.df['text'] != '') & \
-                     (self.df['image_path'] != '')
-        
-        # Check if image files exist
-        exists_mask = self.df['image_path'].apply(
-            lambda x: Path(x).exists() if pd.notna(x) else False
-        )
-        
-        final_mask = valid_mask & exists_mask
-        
-        filtered_df = self.df[final_mask]
-        
-        print(f"Filtered from {len(self.df)} to {len(filtered_df)} valid samples")
-        return filtered_df
+        df = self.df.copy()
+        # Filter rows where image path is invalid
+        def path_ok(img_path):
+            try:
+                return isinstance(img_path, str) and Path(img_path).exists()
+            except Exception:
+                print(f'{img_path} does not exist')
+                return False
+        initial_count = len(df)
+        df = df[df["image_path"].apply(path_ok)]
+        filtered_count = len(df)
+        print(f"[Data] Kept {filtered_count}/{initial_count} rows with valid image files.")
+
+        # Filter out rows with invalid images
+        def valid_image(p: str) -> bool:
+            try:
+                with Image.open(p) as im:
+                    im.verify()
+                return True
+            except (UnidentifiedImageError, OSError, ValueError):
+                return False
+        valid_df = df["image_path"].apply(valid_image)
+        bad_count = int((~valid_df).sum())
+        if bad_count:
+            bad_examples = df.loc[~valid_df, "image_path"].head(5).tolist()
+            print(f"[Data] Removing {bad_count} corrupted images. Examples: {bad_examples}")
+        df = df[valid_df].reset_index(drop=True)
+
+        # Filter rows without sentiment_label
+        df = df.copy()
+        sentiment_map = {'positive': 2, 'pos': 2, 'neutral': 1, 'neu': 1, 'negative': 0, 'neg': 0}
+        sentiment_label = df['image_sentiment'].astype(str).str.lower().map(sentiment_map)
+        df['sentiment_label'] = sentiment_label
+        filtered_df = df['sentiment_label'].notna()
+        df = df[filtered_df]
+        df['sentiment_label'] = df['sentiment_label'].astype(int)
+        return df
     
     def __len__(self):
         return len(self.df)
     
     def __getitem__(self, idx) -> Dict:
-        """
-        Get a sample from the dataset
-        
-        Returns:
-            Dict with keys: 'image', 'text', 'label', 'image_path'
-        """
         row = self.df.iloc[idx]
-        
-        # Load image
+
+        # Image load with robust fallback
         try:
-            image = Image.open(row['image_path']).convert('RGB')
-            if self.image_transform:
-                image = self.image_transform(image)
-        except Exception as e:
-            print(f"Error loading image {row['image_path']}: {e}")
-            # Return a blank image if loading fails
-            image = torch.zeros(3, 224, 224)
-        
-        # Get text
-        text = str(row['text'])[:self.max_text_length]
-        
-        # Get label
-        label = int(row['sentiment_label'])
-        
-        sample = {
-            'image': image,
-            'text': text,
-            'label': label,
-            'image_path': row['image_path']
-        }
-        
-        return sample
-    
+            with Image.open(row["image_path"]) as img:
+                img = img.convert("RGB")
+            image = self.image_transform(img) if self.image_transform else transforms.ToTensor()(img)
+        except (UnidentifiedImageError, OSError, ValueError) as e:
+            # Use transformed black image; keeps batch stats sane
+            image = self._fallback
+
+        # Text (kept for future multimodal use; ignored in image-only training)
+        text = str(row.get("text", ""))[: self.max_text_length]
+
+        # Label (ensure long dtype in collate)
+        label = int(row["sentiment_label"])
+        dataset_name = row['dataset'] if 'dataset' in self.df.columns else 'unknown'
+
+        return {"image": image, "text": text, "label": label, "image_path": row["image_path"], 'dataset': dataset_name}
+  
     def get_label_distribution(self):
         """Get distribution of labels in the dataset"""
         return self.df['sentiment_label'].value_counts().to_dict()
@@ -168,6 +181,8 @@ class MultimodalDataModule:
         self.test_dataset = MultimodalSentimentDataset(
             self.test_df, image_transform
         )
+
+        self._pin_memory = torch.cuda.is_available()
     
     def _split_data(self, train_split, val_split, test_split):
         """Split data into train/val/test"""
@@ -235,38 +250,6 @@ class MultimodalDataModule:
             'test': self.test_dataset.get_dataset_info()
         }
 
-class TextualDataset(Dataset):
-    """
-    Text-only dataset with text-label
-    """
-
-    def __init__(self, dataframe, tokenizer):
-        """
-        Args:
-            base_dir (string): Path to base directory containing data
-        """
-        self.tokenizer = tokenizer
-        self.dataframe = dataframe
-
-    def __len__(self):
-        return len(self.dataframe)
-
-    def __getitem__(self, idx):
-        if torch.is_tensor(idx):
-            idx = idx.tolist()
-
-        row = self.dataframe.iloc[idx]
-        
-        text = row['text']
-
-        encoding = self.tokenizer(text, return_tensors='pt')
-
-        label = torch.tensor(row['sentiment_label'])
-
-        encoding['input_ids'] = encoding['input_ids'].squeeze(0)
-        encoding['attention_mask'] = encoding['attention_mask'].squeeze(0)
-
-        return encoding, label
 
 def collate_multimodal_batch(batch):
     """
